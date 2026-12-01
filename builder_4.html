@@ -1422,8 +1422,12 @@ const TPL_LEGACY_TAB         = 'brochure';
 // uses the shared defaults, so it is identical in Portfolio and District folders.
 const TPL_BRAND_TABS = ['brochure', 'edm'];
 
+// A duplicated tab gets a slug like 'edm_copy_1795750047115' (and a copy of a copy 'edm_copy_17957..._copy_17960...').
+// Templates belong to the ORIGINAL tab type, so every copy shares its original's templates and default.
+function _tplFamily(slug) { return String(slug || '').replace(/(_copy_\d+)+$/, ''); }
+
 // Which defaults row a tab's default lives in, for the folder type we are in
-function _defaultsRowFor(tab) { return (IS_DISTRICT && TPL_BRAND_TABS.indexOf(tab) >= 0) ? TPL_DEFAULTS_DISTRICT : TPL_DEFAULTS_SHARED; }
+function _defaultsRowFor(tab) { tab = _tplFamily(tab); return (IS_DISTRICT && TPL_BRAND_TABS.indexOf(tab) >= 0) ? TPL_DEFAULTS_DISTRICT : TPL_DEFAULTS_SHARED; }
 
 function _supaHeaders(extra) {
   return Object.assign({ apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY }, extra || {});
@@ -1438,7 +1442,10 @@ async function _fetchDefaultsRow(pid) {
     const rows = await res.json();
     if (rows && rows.length && rows[0].state_json) {
       const st = JSON.parse(rows[0].state_json);
-      return { rowId: rows[0].id, map: (st && st.defaults) || {} };
+      // Fold any defaults stored under a copied tab's slug into its original tab (an explicit original-tab default wins)
+      const raw = (st && st.defaults) || {}, map = {};
+      Object.keys(raw).forEach(k => { const f = _tplFamily(k); if (f === k || !(f in raw)) map[f] = raw[k]; });
+      return { rowId: rows[0].id, map };
     }
   } catch(e) { console.warn('[B4] fetch defaults failed:', pid, e); }
   return { rowId: null, map: {} };
@@ -1488,18 +1495,18 @@ async function applyDefaultTemplate() {
   try {
     const templates = await fetchTemplates();
     const { map }   = await fetchTabDefaults();
-    console.log('[B4] Default lookup — folder type:', FOLDER_TYPE, '| tab:', _currentTab, '| defaults:', JSON.stringify(map), '| templates:', templates.length);
-    let def = map[_currentTab] && templates.find(t => t.slug === map[_currentTab] && t.tab === _currentTab);
+    console.log('[B4] Default lookup — folder type:', FOLDER_TYPE, '| tab:', _tplFamily(_currentTab), '| defaults:', JSON.stringify(map), '| templates:', templates.length);
+    let def = map[_tplFamily(_currentTab)] && templates.find(t => t.slug === map[_tplFamily(_currentTab)] && t.tab === _tplFamily(_currentTab));
     // Backwards compatibility: before per-tab defaults existed, a template named "Default" was used.
     // It still applies — but only to the Brochure tab, never to the other tabs.
-    if (!def && _currentTab === TPL_LEGACY_TAB) {
+    if (!def && _tplFamily(_currentTab) === TPL_LEGACY_TAB) {
       def = templates.find(t => t.tab === TPL_LEGACY_TAB && t.name.trim().toLowerCase() === 'default');
     }
     if (def) {
       await applyTemplateById(def.slug, false);
-      console.log('[B4] Default template applied for tab', _currentTab, ':', def.name);
+      console.log('[B4] Default template applied for tab', _tplFamily(_currentTab), ':', def.name);
     } else {
-      console.log('[B4] No default template for tab', _currentTab, '— starting blank');
+      console.log('[B4] No default template for tab', _tplFamily(_currentTab), '— starting blank');
     }
   } catch(e) { console.warn('[B4] Default template load failed:', e); }
 }
@@ -1512,6 +1519,7 @@ async function fetchTemplates() {
   return (rows || []).map(r => {
     let name = r.property_id, tab = TPL_LEGACY_TAB;
     try { const s = JSON.parse(r.state_json); if (s.name) name = s.name; if (s.tab) tab = s.tab; } catch(e){}
+    tab = _tplFamily(tab);   // templates saved from a copied tab belong to the original tab type
     return { id: r.id, slug: r.property_id, name, tab, updatedAt: r.updated_at };
   });
 }
@@ -1527,8 +1535,8 @@ async function applyTemplateById(slug, confirm_prompt) {
     const rows = await res.json();
     if (rows && rows.length && rows[0].state_json) {
       const saved = JSON.parse(rows[0].state_json);
-      if ((saved.tab || TPL_LEGACY_TAB) !== _currentTab) {
-        alert('That template belongs to the ' + _tabLabel(saved.tab || TPL_LEGACY_TAB) + ' tab, so it can\'t be applied here.');
+      if (_tplFamily(saved.tab || TPL_LEGACY_TAB) !== _tplFamily(_currentTab)) {
+        alert('That template belongs to the ' + _tabLabel(_tplFamily(saved.tab || TPL_LEGACY_TAB)) + ' tab, so it can\'t be applied here.');
         return;
       }
       if (saved.elements && saved.elements.length) {
@@ -1547,7 +1555,7 @@ async function applyTemplateById(slug, confirm_prompt) {
 
 function _tplPayload(name) {
   const def = tabDef(_currentTab);
-  return JSON.stringify({ name, tab: _currentTab, mmW: def && def.mmW, mmH: def && def.mmH, elements });
+  return JSON.stringify({ name, tab: _tplFamily(_currentTab), mmW: def && def.mmW, mmH: def && def.mmH, elements });
 }
 
 // Save current layout as a named template for the CURRENT tab
@@ -1573,9 +1581,9 @@ async function saveTemplate() {
       body: JSON.stringify(body)
     });
     if (!res.ok) throw new Error('save ' + res.status);
-    let msg = '✓ Saved for the ' + _tabLabel(_currentTab) + ' tab';
+    let msg = '✓ Saved for the ' + _tabLabel(_tplFamily(_currentTab)) + ' tab';
     if (makeDefault) {
-      const ok = await setTabDefault(_currentTab, slug);
+      const ok = await setTabDefault(_tplFamily(_currentTab), slug);
       msg += ok ? ' and set as its default' : ' — but setting it as default failed';
     }
     if (statusEl) statusEl.textContent = msg;
@@ -1595,8 +1603,8 @@ async function updateTemplate(id) {
     const rows = await res.json();
     const old  = rows && rows.length ? JSON.parse(rows[0].state_json) : null;
     if (!old) return;
-    if ((old.tab || TPL_LEGACY_TAB) !== _currentTab) {
-      alert('Open the ' + _tabLabel(old.tab || TPL_LEGACY_TAB) + ' tab to update this template.');
+    if (_tplFamily(old.tab || TPL_LEGACY_TAB) !== _tplFamily(_currentTab)) {
+      alert('Open the ' + _tabLabel(_tplFamily(old.tab || TPL_LEGACY_TAB)) + ' tab to update this template.');
       return;
     }
     if (!confirm('Replace the saved template "' + (old.name || '') + '" with the layout currently on this canvas?\n\nThis cannot be undone.')) return;
@@ -1679,15 +1687,15 @@ async function renderApplyList() {
   el.innerHTML = '<div style="font-size:12px;color:#6b7175;text-align:center;padding:20px;">Loading…</div>';
   try {
     const [all, { map }] = await Promise.all([fetchTemplates(), fetchTabDefaults()]);
-    const tabName   = _tabLabel(_currentTab);
-    const templates = all.filter(t => t.tab === _currentTab);
+    const tabName   = _tabLabel(_tplFamily(_currentTab));
+    const templates = all.filter(t => t.tab === _tplFamily(_currentTab));
     const head = '<div style="font-size:10px;font-weight:700;color:#6b7175;letter-spacing:.06em;">' + 'TEMPLATES FOR THE ' + esc(tabName.toUpperCase()) + ' TAB</div>';
     if (!templates.length) {
       el.innerHTML = head + '<div style="font-size:12px;color:#6b7175;text-align:center;padding:20px;">No templates saved for the ' + esc(tabName) + ' tab yet.</div>';
       return;
     }
     el.innerHTML = head + templates.map(t => {
-      const isDef = map[_currentTab] === t.slug;
+      const isDef = map[_tplFamily(_currentTab)] === t.slug;
       return '<div class="tpl-card">'
         + '<div style="flex:1;"><div class="tpl-card-name">' + esc(t.name)
         + (isDef ? ' <span class="tpl-badge">★ DEFAULT</span>' : '') + '</div>'
@@ -1712,24 +1720,24 @@ async function renderManageList() {
     return;
   }
   // Keep the save form's wording in step with the tab you are on
-  const tn = _tabLabel(_currentTab);
+  const tn = _tabLabel(_tplFamily(_currentTab));
   const h  = document.getElementById('tpl-save-heading');  if (h)  h.textContent  = 'Save current layout as a new template for the ' + tn + ' tab';
   const dl = document.getElementById('tpl-new-default-tab'); if (dl) dl.textContent = tn;
-  const bl = document.getElementById('tpl-brand-label'); if (bl) bl.textContent = (TPL_BRAND_TABS.indexOf(_currentTab) >= 0) ? (IS_DISTRICT ? 'District folders' : 'Portfolio folders') : 'all folders';
+  const bl = document.getElementById('tpl-brand-label'); if (bl) bl.textContent = (TPL_BRAND_TABS.indexOf(_tplFamily(_currentTab)) >= 0) ? (IS_DISTRICT ? 'District folders' : 'Portfolio folders') : 'all folders';
   el.innerHTML = '<div style="font-size:12px;color:#6b7175;text-align:center;padding:16px;">Loading…</div>';
   try {
     const [templates, { map }] = await Promise.all([fetchTemplates(), fetchTabDefaults()]);
     if (!templates.length) { el.innerHTML = '<div style="font-size:12px;color:#6b7175;text-align:center;padding:16px;">No templates yet — save one above.</div>'; return; }
 
     // Group by tab: current tab first, then the usual tab order, then any unknown tabs
-    const order = [_currentTab].concat(TAB_DEFINITIONS.map(t => t.slug));
+    const order = [_tplFamily(_currentTab)].concat(TAB_DEFINITIONS.map(t => t.slug));
     const tabs  = [...new Set(templates.map(t => t.tab))].sort((a, b) => {
       const ia = order.indexOf(a), ib = order.indexOf(b);
       return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
     });
     el.innerHTML = tabs.map(tab => {
       const group = templates.filter(t => t.tab === tab);
-      const isCur = tab === _currentTab;
+      const isCur = tab === _tplFamily(_currentTab);
       return '<div style="font-size:10px;font-weight:700;color:' + (isCur ? '#17e88f' : '#6b7175') + ';letter-spacing:.06em;margin:10px 0 2px;">'
         + esc(_tabLabel(tab).toUpperCase()) + ' TAB' + (isCur ? ' (CURRENT)' : '') + '</div>'
         + group.map(t => {
