@@ -1044,7 +1044,7 @@ let TAB_DEFINITIONS = [
   { slug:'brochure2',     name:'Brochure 2 Page',      mmW:420, mmH:297,  active:false },   // only ONE of Brochure / Brochure 2 Page is ever ticked
   // EDM default: 900 × 7000 px (stored as mm at 96 dpi, so 900 px = 900*25.4/96 mm)
   { slug:'edm',           name:'EDM',                  mmW:900*25.4/96, mmH:7000*25.4/96, active:true, unit:'px' },
-  // Signboards: mmW/mmH is the TRIM (finished) size. The canvas is trim + bleed. Default bleed = DEFAULT_BLEED (2 mm top/bottom,
+  // Signboards: mmW/mmH is the TRIM (finished) size. The canvas is trim + bleed. Default bleed = DEFAULT_BLEED (2 mm top, 0 mm bottom,
   // 7 mm each side); it can be changed per artwork in the left menu. Crop marks on the PDF are optional (left menu, default off).
   // Only Brochure and EDM are ticked by default; every other tab is ticked on in Marketing Items.
   { slug:'signboard_6x4',  name:'Signboard 6×4',        mmW:180, mmH:120,   active:false, bleed:true },
@@ -1159,8 +1159,8 @@ function mmToPx(mm) { return Math.round(mm * 96 / 25.4); }
 
 // Get canvas px dimensions for a tab definition
 // Bleed (mm) added on EVERY side of the trim size - only Signboard tabs have one. The canvas covers trim + bleed.
-// Default bleed (mm): 2 mm top/bottom, 7 mm each side. Each artwork can override it (left menu) - stored in _bleedCfgs[slug].
-const DEFAULT_BLEED = { t: 2, b: 2, l: 7, r: 7 };
+// Default bleed (mm): 2 mm top, 0 mm bottom, 7 mm each side. Each artwork can override it (left menu) - stored in _bleedCfgs[slug].
+const DEFAULT_BLEED = { t: 2, b: 0, l: 7, r: 7 };
 let _bleedCfgs   = {};    // slug -> { t, b, l, r } custom bleed for that artwork (absent = default)
 let _cropMarksBy = {};    // slug -> true when crop marks are ticked for that artwork (absent = off)
 function tabHasBleed(tab) { return !!(tab && tab.bleed); }
@@ -4606,7 +4606,7 @@ function updateBleedBar() {
   const b = tabBleeds(def), custom = !!_bleedCfgs[_currentTab];
   ['t','b','l','r'].forEach(k => { const inp = document.getElementById('bleed-' + k); if (inp && document.activeElement !== inp) inp.value = b[k]; });
   const note = document.getElementById('bleed-note');
-  if (note) note.textContent = custom ? 'Custom bleed for this artwork' : 'Default bleed (top/bottom ' + DEFAULT_BLEED.t + ' mm, sides ' + DEFAULT_BLEED.l + ' mm)';
+  if (note) note.textContent = custom ? 'Custom bleed for this artwork' : 'Default bleed (top ' + DEFAULT_BLEED.t + ' mm, bottom ' + DEFAULT_BLEED.b + ' mm, sides ' + DEFAULT_BLEED.l + ' mm)';
   const rb = document.getElementById('bleed-reset'); if (rb) rb.style.display = custom ? '' : 'none';
   const cm = document.getElementById('crop-marks-chk'); if (cm) cm.checked = !!_cropMarksBy[_currentTab];
 }
