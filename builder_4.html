@@ -885,6 +885,21 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--f
     <div id="prefill-bar" style="display:none;padding:8px 10px;border-bottom:1px solid var(--border);">
       <button class="tb-btn" id="btn-prefill" onclick="openPrefill()" title="Copy the Brochure's text and images into the labelled boxes on this tab" style="width:100%;justify-content:center;color:var(--blue);border-color:#245a7f;">⇩ Pre-fill from Brochure</button>
     </div>
+    <!-- Bleed + crop marks (Signboard tabs only; shown by updateBleedBar) -->
+    <div id="bleed-bar" style="display:none;padding:8px 10px 10px;border-bottom:1px solid var(--border);">
+      <div class="prop-section" style="margin-top:2px;">Bleed (mm)</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 8px;">
+        <label style="font-size:10px;color:var(--muted);">Top<input id="bleed-t" class="prop-input" type="number" min="0" max="50" step="0.5" onchange="setBleedSide('t', this.value)" style="width:100%;box-sizing:border-box;"></label>
+        <label style="font-size:10px;color:var(--muted);">Bottom<input id="bleed-b" class="prop-input" type="number" min="0" max="50" step="0.5" onchange="setBleedSide('b', this.value)" style="width:100%;box-sizing:border-box;"></label>
+        <label style="font-size:10px;color:var(--muted);">Left<input id="bleed-l" class="prop-input" type="number" min="0" max="50" step="0.5" onchange="setBleedSide('l', this.value)" style="width:100%;box-sizing:border-box;"></label>
+        <label style="font-size:10px;color:var(--muted);">Right<input id="bleed-r" class="prop-input" type="number" min="0" max="50" step="0.5" onchange="setBleedSide('r', this.value)" style="width:100%;box-sizing:border-box;"></label>
+      </div>
+      <div id="bleed-note" style="font-size:10px;color:var(--muted);line-height:1.5;margin-top:6px;"></div>
+      <button id="bleed-reset" class="tb-btn" onclick="resetBleed()" title="Go back to the default bleed for this artwork" style="display:none;width:100%;justify-content:center;margin-top:6px;">↺ Reset to default bleed</button>
+      <label style="display:flex;align-items:center;gap:6px;margin-top:10px;font-size:11px;font-weight:700;cursor:pointer;" title="Adds crop marks around the Signboard PDF export">
+        <input type="checkbox" id="crop-marks-chk" onchange="setCropMarks(this.checked)"> Add crop marks to Signboard export
+      </label>
+    </div>
     <!-- Subject line + preview text (EDM tabs only; shown by updateEdmMetaBar) -->
     <div id="edm-meta-bar" style="display:none;padding:8px 10px 10px;border-bottom:1px solid var(--border);">
       <div class="prop-section" style="margin-top:2px;">Subject Line</div>
@@ -1029,12 +1044,13 @@ let TAB_DEFINITIONS = [
   { slug:'brochure2',     name:'Brochure 2 Page',      mmW:420, mmH:297,  active:false },   // only ONE of Brochure / Brochure 2 Page is ever ticked
   // EDM default: 900 × 7000 px (stored as mm at 96 dpi, so 900 px = 900*25.4/96 mm)
   { slug:'edm',           name:'EDM',                  mmW:900*25.4/96, mmH:7000*25.4/96, active:true, unit:'px' },
-  // Signboards: mmW/mmH is the TRIM (finished) size. Each has a 5 mm bleed on every side; the canvas is trim + bleed
-  // and the PDF export adds crop marks. Only Brochure and EDM are ticked by default; every other tab is ticked on in Marketing Items.
-  { slug:'signboard_6x4',  name:'Signboard 6×4',        mmW:193.9,mmH:122,   active:false, bleed:5 },
-  { slug:'signboard_8x6',  name:'Signboard 8×6',        mmW:240, mmH:181.5, active:false, bleed:5 },
-  { slug:'signboard_10x8', name:'Signboard 10×8',       mmW:314.1,mmH:242.1, active:false, bleed:5 },
-  { slug:'signboard_12x8', name:'Signboard 12×8',       mmW:374.1,mmH:242.1, active:false, bleed:5 },
+  // Signboards: mmW/mmH is the TRIM (finished) size. The canvas is trim + bleed. Default bleed = DEFAULT_BLEED (2 mm top/bottom,
+  // 7 mm each side); it can be changed per artwork in the left menu. Crop marks on the PDF are optional (left menu, default off).
+  // Only Brochure and EDM are ticked by default; every other tab is ticked on in Marketing Items.
+  { slug:'signboard_6x4',  name:'Signboard 6×4',        mmW:180, mmH:120,   active:false, bleed:true },
+  { slug:'signboard_8x6',  name:'Signboard 8×6',        mmW:240, mmH:180,   active:false, bleed:true },
+  { slug:'signboard_10x8', name:'Signboard 10×8',       mmW:300, mmH:240,   active:false, bleed:true },
+  { slug:'signboard_12x8', name:'Signboard 12×8',       mmW:360, mmH:240,   active:false, bleed:true },
   { slug:'pressad',       name:'Press Ad - M3x6',       mmW:262, mmH:92,   active:false },
   { slug:'pressad_m3x3',  name:'Press Ad - M3x3',       mmW:134.5, mmH:92,    active:false },
   { slug:'pressad_10x7',  name:'Press Ad - 10x7',       mmW:260,   mmH:100,   active:false },
@@ -1079,7 +1095,11 @@ async function loadTabDefs() {
             // Press Ad used to default to 210 × 148 mm; stock-size properties move to 262 × 92 mm.
             const oldStockPress = savedTab.slug === 'pressad'
               && Math.abs((savedTab.mmW || 0) - 210) < 0.01 && Math.abs((savedTab.mmH || 0) - 148) < 0.01;
-            if (!oldStockEdm && !oldStockB2 && !oldStockPress) {
+            // Signboards moved to 180×120 / 240×180 / 300×240 / 360×240 mm (trim). Properties still saved at an
+            // earlier stock size never chose it, so they move to the new size; any other saved size is kept.
+            const _oldSign = { signboard_6x4:[193.9,122], signboard_8x6:[240,181.5], signboard_10x8:[314.1,242.1], signboard_12x8:[374.1,242.1] }[savedTab.slug];
+            const oldStockSign = !!_oldSign && Math.abs((savedTab.mmW || 0) - _oldSign[0]) < 0.01 && Math.abs((savedTab.mmH || 0) - _oldSign[1]) < 0.01;
+            if (!oldStockEdm && !oldStockB2 && !oldStockPress && !oldStockSign) {
               existing.mmW    = savedTab.mmW || existing.mmW;
               existing.mmH    = savedTab.mmH || existing.mmH;
             }
@@ -1139,10 +1159,31 @@ function mmToPx(mm) { return Math.round(mm * 96 / 25.4); }
 
 // Get canvas px dimensions for a tab definition
 // Bleed (mm) added on EVERY side of the trim size - only Signboard tabs have one. The canvas covers trim + bleed.
-function tabBleed(tab) { return tab && tab.bleed > 0 ? tab.bleed : 0; }
+// Default bleed (mm): 2 mm top/bottom, 7 mm each side. Each artwork can override it (left menu) - stored in _bleedCfgs[slug].
+const DEFAULT_BLEED = { t: 2, b: 2, l: 7, r: 7 };
+let _bleedCfgs   = {};    // slug -> { t, b, l, r } custom bleed for that artwork (absent = default)
+let _cropMarksBy = {};    // slug -> true when crop marks are ticked for that artwork (absent = off)
+function tabHasBleed(tab) { return !!(tab && tab.bleed); }
+function _cleanBleed(o) {
+  const n = v => { v = parseFloat(v); return isFinite(v) ? Math.min(50, Math.max(0, Math.round(v * 10) / 10)) : 0; };
+  return { t: n(o && o.t), b: n(o && o.b), l: n(o && o.l), r: n(o && o.r) };
+}
+function _validBleed(o) { return !!o && typeof o === 'object' && ['t','b','l','r'].every(k => isFinite(parseFloat(o[k]))); }
+function _bleedEq(a, b) { return a.t === b.t && a.b === b.b && a.l === b.l && a.r === b.r; }
+function tabBleeds(tab) {
+  if (!tabHasBleed(tab)) return { t: 0, b: 0, l: 0, r: 0 };
+  return _bleedCfgs[tab.slug] ? Object.assign({}, _bleedCfgs[tab.slug]) : Object.assign({}, DEFAULT_BLEED);
+}
+function tabBleedMax(tab) { const b = tabBleeds(tab); return Math.max(b.t, b.b, b.l, b.r); }
 function tabPx(tab) {
-  const b = tabBleed(tab);
-  return { w: mmToPx(tab.mmW + 2 * b), h: mmToPx(tab.mmH + 2 * b) };
+  const b = tabBleeds(tab);
+  return { w: mmToPx(tab.mmW + b.l + b.r), h: mmToPx(tab.mmH + b.t + b.b) };
+}
+// What gets written into a tab's saved state so its bleed / crop-mark choice follows the artwork.
+function bleedSaveFields(slug) {
+  const def = tabDef(slug);
+  if (!tabHasBleed(def)) return {};
+  return { bleedCfg: tabBleeds(def), bleedCustom: !!_bleedCfgs[slug], cropMarks: !!_cropMarksBy[slug] };
 }
 
 // Sizes are STORED in mm (canvas px = mm at 96 dpi), but each tab can be SHOWN and EDITED in mm or px.
@@ -1154,7 +1195,7 @@ function sizeParts(def) {
   return { w: _r1(def.mmW), h: _r1(def.mmH), unit: 'mm' };
 }
 // sizeText(def,'×','')  -> "597×3024px"      sizeText(def,' × ',' ') -> "210 × 297 mm"
-function sizeText(def, sep, unitGap) { const z = sizeParts(def); return z.w + sep + z.h + unitGap + z.unit + (tabBleed(def) ? ' + ' + tabBleed(def) + ' mm bleed' : ''); }
+function sizeText(def, sep, unitGap) { const z = sizeParts(def); return z.w + sep + z.h + unitGap + z.unit + (tabHasBleed(def) ? ' + bleed ' + (function(b){ return 'T' + b.t + ' B' + b.b + ' L' + b.l + ' R' + b.r + ' mm'; })(tabBleeds(def)) : ''); }
 
 // Current tab slug — set from URL param, fixed for this page instance
 let _currentTab = CURRENT_TAB_SLUG;
@@ -1339,23 +1380,60 @@ async function init() {
 const TEMPLATE_PORTFOLIO = '_b4_template';
 
 let _bleedMigrated = false;
-function _migrateIntoBleed(els, def) {
-  const b  = mmToPx(tabBleed(def));
-  const W0 = mmToPx(def.mmW), H0 = mmToPx(def.mmH);          // old (trim-only) canvas
+// Moves artwork from one bleed to another so it keeps its place relative to the TRIM edge. Plain colour / image boxes that
+// touch the old canvas edge stretch out to the new canvas edge. oldTrim = { w, h } mm of the trim the layout was made on.
+function _reflowBleed(els, ob, nb, def, oldTrim) {
+  const tw = (oldTrim && oldTrim.w) || def.mmW, th = (oldTrim && oldTrim.h) || def.mmH;
+  const oL = mmToPx(ob.l), oT = mmToPx(ob.t), nL = mmToPx(nb.l), nT = mmToPx(nb.t);
+  const W0 = mmToPx(tw + ob.l + ob.r), H0 = mmToPx(th + ob.t + ob.b);
+  const W1 = mmToPx(def.mmW + nb.l + nb.r), H1 = mmToPx(def.mmH + nb.t + nb.b);
+  const dx = nL - oL, dy = nT - oT;
   els.forEach(el => {
     if (!el) return;
     const x = el.x || 0, y = el.y || 0, w = el.w || 0, h = el.h || 0;
-    const stretch = (el.type === 'rect' || (el.type === 'img' && !el.hasCrop));   // only plain boxes grow into the bleed
-    let nx = x + b, ny = y + b, nr = x + w + b, nb = y + h + b;
+    const stretch = (el.type === 'rect' || (el.type === 'img' && !el.hasCrop));
+    let nx = x + dx, ny = y + dy, nr = x + w + dx, nbm = y + h + dy;
     if (stretch) {
-      if (x <= 1)          nx = 0;
-      if (y <= 1)          ny = 0;
-      if (x + w >= W0 - 1) nr = W0 + 2 * b;
-      if (y + h >= H0 - 1) nb = H0 + 2 * b;
+      if (x <= 1)          nx  = 0;
+      if (y <= 1)          ny  = 0;
+      if (x + w >= W0 - 1) nr  = W1;
+      if (y + h >= H0 - 1) nbm = H1;
     }
     el.x = nx; el.y = ny;
-    if (stretch) { el.w = nr - nx; el.h = nb - ny; }
+    if (stretch) { el.w = nr - nx; el.h = nbm - ny; }
   });
+}
+// Older Signboards (saved before bleed existed) were laid out on the trim-size canvas.
+function _migrateIntoBleed(els, def) { _reflowBleed(els, { t:0, b:0, l:0, r:0 }, tabBleeds(def), def); }
+
+// Reads a tab's saved bleed / crop-mark choice and moves its artwork onto the bleed now in force. Returns true if artwork moved.
+function _applySavedBleed(slug, saved, els, def) {
+  if (!tabHasBleed(def)) return false;
+  const hasCfg = _validBleed(saved.bleedCfg);
+  if (saved.bleedCustom && hasCfg) _bleedCfgs[slug] = _cleanBleed(saved.bleedCfg); else delete _bleedCfgs[slug];
+  if (saved.cropMarks) _cropMarksBy[slug] = true; else delete _cropMarksBy[slug];
+  // bleed the layout was made on: saved value; else the old fixed 5 mm; else none (pre-bleed Signboards)
+  const ob = hasCfg ? _cleanBleed(saved.bleedCfg) : (saved.bleed === undefined ? { t:0, b:0, l:0, r:0 } : { t:5, b:5, l:5, r:5 });
+  const nb = tabBleeds(def);
+  const oldTrim = { w: parseFloat(saved.mmW) || def.mmW, h: parseFloat(saved.mmH) || def.mmH };
+  const trimChanged = Math.abs(oldTrim.w - def.mmW) > 0.01 || Math.abs(oldTrim.h - def.mmH) > 0.01;
+  if (!els || !els.length || (_bleedEq(ob, nb) && !trimChanged)) return false;
+  _reflowBleed(els, ob, nb, def, oldTrim);
+  return true;
+}
+
+// Puts the current tab's canvas at trim + bleed and redraws (used after the bleed changes)
+function _resizeCanvasToDef(redraw) {
+  const def = tabDef(_currentTab);
+  if (!def) return;
+  const px = tabPx(def);
+  const changed = px.w !== AW || px.h !== AH;
+  AW = px.w; AH = px.h;
+  const card = document.getElementById('canvas-card');
+  if (card) { card.style.width = AW + 'px'; card.style.height = AH + 'px'; }
+  updateArtboardLabels(def);
+  if (redraw) renderCanvas();
+  if (changed && typeof zoomReset === 'function') zoomReset();
 }
 
 async function loadFromSupabase() {
@@ -1377,7 +1455,11 @@ async function loadFromSupabase() {
         // Migration: a Signboard saved BEFORE bleed existed has no 'bleed' marker. Its artwork was laid out on the
         // trim-size canvas, so move it inward by the bleed and stretch edge-to-edge backgrounds out into the bleed.
         const _bd = tabDef(_currentTab);
-        if (_bd && tabBleed(_bd) > 0 && saved.bleed === undefined) { _migrateIntoBleed(elements, _bd); _bleedMigrated = true; }
+        if (_bd && tabHasBleed(_bd)) {
+          // this artwork's own bleed + crop-mark choice, then move older layouts onto the bleed now in force
+          if (_applySavedBleed(_currentTab, saved, elements, _bd)) _bleedMigrated = true;
+          _resizeCanvasToDef(false);
+        }
         // Migration: strip embedded "– " from content if bulletMode is true
         // (old system stored dashes in content; new system uses CSS ::before)
         elements.forEach(el => {
@@ -1770,7 +1852,7 @@ async function saveToSupabase() {
     const body = {
       portfolio_id: PORTFOLIO_ID,
       property_id:  sid,
-      state_json:   JSON.stringify({ elements, mmW: def && def.mmW, mmH: def && def.mmH, bleed: def && def.bleed, sliceDraft: _sliceDraft || undefined, sliceSubject: _sliceSubject || undefined, edmSubject: _edmSubject || undefined, edmPreview: _edmPreview || undefined }),
+      state_json:   JSON.stringify({ elements, mmW: def && def.mmW, mmH: def && def.mmH, bleed: def && def.bleed, ...bleedSaveFields(_currentTab), sliceDraft: _sliceDraft || undefined, sliceSubject: _sliceSubject || undefined, edmSubject: _edmSubject || undefined, edmPreview: _edmPreview || undefined }),
       updated_at:   new Date().toISOString()
     };
     const check = await fetch(SUPA_URL + '/rest/v1/projects?portfolio_id=eq.' + PORTFOLIO_ID + '&property_id=eq.' + encodeURIComponent(sid) + '&select=id', { headers: { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY } });
@@ -4381,7 +4463,7 @@ function saveSyncBeforeUnload(slug, els) {
   try {
     const def = tabDef(slug);
     const sid = tabSupabaseId(slug);
-    const stateJson = JSON.stringify({ elements: els, mmW: def && def.mmW, mmH: def && def.mmH, bleed: def && def.bleed, sliceDraft: (slug === _currentTab && _sliceDraft) || undefined, sliceSubject: (slug === _currentTab && _sliceSubject) || undefined, edmSubject: (slug === _currentTab && _edmSubject) || undefined, edmPreview: (slug === _currentTab && _edmPreview) || undefined });
+    const stateJson = JSON.stringify({ elements: els, mmW: def && def.mmW, mmH: def && def.mmH, bleed: def && def.bleed, ...bleedSaveFields(slug), sliceDraft: (slug === _currentTab && _sliceDraft) || undefined, sliceSubject: (slug === _currentTab && _sliceSubject) || undefined, edmSubject: (slug === _currentTab && _edmSubject) || undefined, edmPreview: (slug === _currentTab && _edmPreview) || undefined });
     const body = JSON.stringify({ portfolio_id: PORTFOLIO_ID, property_id: sid, state_json: stateJson, updated_at: new Date().toISOString() });
 
     // First check if row exists (sync XHR)
@@ -4447,7 +4529,7 @@ function saveTabSnapshot(slug, snapshotElements) {
   const body = JSON.stringify({
     portfolio_id: PORTFOLIO_ID,
     property_id:  sid,
-    state_json:   JSON.stringify({ elements: snapshotElements, mmW: def && def.mmW, mmH: def && def.mmH, bleed: def && def.bleed }),
+    state_json:   JSON.stringify({ elements: snapshotElements, mmW: def && def.mmW, mmH: def && def.mmH, bleed: def && def.bleed, ...bleedSaveFields(slug) }),
     updated_at:   new Date().toISOString()
   });
   // Use check+PATCH/POST since upsert requires DB unique constraint
@@ -4472,7 +4554,7 @@ async function saveTabToSupabase(slug) {
     const body = {
       portfolio_id: PORTFOLIO_ID,
       property_id:  sid,
-      state_json:   JSON.stringify({ elements, mmW: def && def.mmW, mmH: def && def.mmH, bleed: def && def.bleed, sliceDraft: _sliceDraft || undefined, sliceSubject: _sliceSubject || undefined, edmSubject: _edmSubject || undefined, edmPreview: _edmPreview || undefined }),
+      state_json:   JSON.stringify({ elements, mmW: def && def.mmW, mmH: def && def.mmH, bleed: def && def.bleed, ...bleedSaveFields(_currentTab), sliceDraft: _sliceDraft || undefined, sliceSubject: _sliceSubject || undefined, edmSubject: _edmSubject || undefined, edmPreview: _edmPreview || undefined }),
       updated_at:   new Date().toISOString()
     };
     const check = await fetch(
@@ -4497,25 +4579,68 @@ function updateBleedGuide(def) {
   const card = document.getElementById('canvas-card');
   if (!card) return;
   let g = document.getElementById('bleed-guide');
-  const b = tabBleed(def);
-  if (!b) { if (g) g.remove(); return; }
+  if (!tabHasBleed(def)) { if (g) g.remove(); return; }
   if (!g) {
     g = document.createElement('div');
     g.id = 'bleed-guide';
     g.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:9000;';
     card.appendChild(g);
   }
-  const bp = mmToPx(b), px = tabPx(def), tint = 'rgba(255,45,120,.14)';
+  const b = tabBleeds(def);
+  const T = mmToPx(b.t), B = mmToPx(b.b), L = mmToPx(b.l), R = mmToPx(b.r), tint = 'rgba(255,45,120,.14)';
   g.innerHTML =
-      '<div style="position:absolute;left:0;top:0;right:0;height:' + bp + 'px;background:' + tint + ';"></div>'
-    + '<div style="position:absolute;left:0;bottom:0;right:0;height:' + bp + 'px;background:' + tint + ';"></div>'
-    + '<div style="position:absolute;left:0;top:' + bp + 'px;bottom:' + bp + 'px;width:' + bp + 'px;background:' + tint + ';"></div>'
-    + '<div style="position:absolute;right:0;top:' + bp + 'px;bottom:' + bp + 'px;width:' + bp + 'px;background:' + tint + ';"></div>'
-    + '<div style="position:absolute;left:' + bp + 'px;top:' + bp + 'px;right:' + bp + 'px;bottom:' + bp + 'px;outline:1.5px dashed #ff2d78;outline-offset:0;" title="Trim line"></div>';
+      '<div style="position:absolute;left:0;top:0;right:0;height:' + T + 'px;background:' + tint + ';"></div>'
+    + '<div style="position:absolute;left:0;bottom:0;right:0;height:' + B + 'px;background:' + tint + ';"></div>'
+    + '<div style="position:absolute;left:0;top:' + T + 'px;bottom:' + B + 'px;width:' + L + 'px;background:' + tint + ';"></div>'
+    + '<div style="position:absolute;right:0;top:' + T + 'px;bottom:' + B + 'px;width:' + R + 'px;background:' + tint + ';"></div>'
+    + '<div style="position:absolute;left:' + L + 'px;top:' + T + 'px;right:' + R + 'px;bottom:' + B + 'px;outline:1.5px dashed #ff2d78;outline-offset:0;" title="Trim line"></div>';
+}
+
+// ── Bleed + crop marks (left menu, Signboard tabs only) ─────────────────────────
+function updateBleedBar() {
+  const bar = document.getElementById('bleed-bar');
+  if (!bar) return;
+  const def = tabDef(_currentTab);
+  if (!tabHasBleed(def)) { bar.style.display = 'none'; return; }
+  bar.style.display = '';
+  const b = tabBleeds(def), custom = !!_bleedCfgs[_currentTab];
+  ['t','b','l','r'].forEach(k => { const inp = document.getElementById('bleed-' + k); if (inp && document.activeElement !== inp) inp.value = b[k]; });
+  const note = document.getElementById('bleed-note');
+  if (note) note.textContent = custom ? 'Custom bleed for this artwork' : 'Default bleed (top/bottom ' + DEFAULT_BLEED.t + ' mm, sides ' + DEFAULT_BLEED.l + ' mm)';
+  const rb = document.getElementById('bleed-reset'); if (rb) rb.style.display = custom ? '' : 'none';
+  const cm = document.getElementById('crop-marks-chk'); if (cm) cm.checked = !!_cropMarksBy[_currentTab];
+}
+function setBleedSide(side, value) {
+  const def = tabDef(_currentTab);
+  if (!tabHasBleed(def)) return;
+  const old = tabBleeds(def);
+  const nb = Object.assign({}, old);
+  nb[side] = _cleanBleed({ t: 0, b: 0, l: 0, r: 0, [side]: value })[side];
+  _applyBleedChange(old, nb);
+}
+function resetBleed() {
+  const def = tabDef(_currentTab);
+  if (!tabHasBleed(def)) return;
+  _applyBleedChange(tabBleeds(def), Object.assign({}, DEFAULT_BLEED));
+}
+function _applyBleedChange(old, nb) {
+  const def = tabDef(_currentTab);
+  if (_bleedEq(old, nb)) { updateBleedBar(); return; }
+  if (_bleedEq(nb, DEFAULT_BLEED)) delete _bleedCfgs[_currentTab]; else _bleedCfgs[_currentTab] = nb;
+  _reflowBleed(elements, old, nb, def);            // artwork keeps its place against the trim edge
+  _resizeCanvasToDef(true);
+  updateBleedBar();
+  scheduleSave();
+}
+function setCropMarks(on) {
+  if (!tabHasBleed(tabDef(_currentTab))) return;
+  if (on) _cropMarksBy[_currentTab] = true; else delete _cropMarksBy[_currentTab];
+  scheduleSave();
 }
 
 function updateArtboardLabels(def) {
   updateBleedGuide(def);
+  updateBleedBar();
   const topEl = document.getElementById('ab-label-top-text');
   if (topEl) topEl.textContent = def.name + '  ·  ' + sizeText(def, ' × ', ' ') + '  ·  PDF: 300 dpi';
   const z = sizeParts(def);
@@ -4563,6 +4688,8 @@ function ctxDuplicateTab() {
   const newSlug = srcSlug + '_copy_' + Date.now();
   const newDef  = { ...def, slug: newSlug, name: def.name + ' (copy)', active: true, builtIn: false };
   TAB_DEFINITIONS.push(newDef);
+  if (_bleedCfgs[srcSlug])   _bleedCfgs[newSlug]   = Object.assign({}, _bleedCfgs[srcSlug]);     // the copy keeps this artwork's bleed
+  if (_cropMarksBy[srcSlug]) _cropMarksBy[newSlug] = true;
 
   // Show loading state
   setSave('saving', 'Duplicating…');
@@ -4605,7 +4732,7 @@ async function _duplicateTabContent(srcSlug, newSlug, newDef) {
   // 2. Save to new tab's Supabase row
   const newSid = tabSupabaseId(newSlug);
   console.log('[B4] Dup: saving to newSid:', newSid);
-  const stateJson = JSON.stringify({ elements: srcElements, mmW: newDef.mmW, mmH: newDef.mmH, bleed: newDef.bleed });
+  const stateJson = JSON.stringify({ elements: srcElements, mmW: newDef.mmW, mmH: newDef.mmH, bleed: newDef.bleed, ...bleedSaveFields(newSlug) });
   const body = JSON.stringify({
     portfolio_id: PORTFOLIO_ID,
     property_id:  newSid,
@@ -5630,14 +5757,19 @@ async function _exportBuildPages(docIn, btn) {
     const PX_TO_MM   = 25.4 / (_devicePx ? EXPORT_PPI_PX : 96);
     _pdfImgScale     = PDF_TARGET_PPI / (_devicePx ? EXPORT_PPI_PX : 96);
     const _tabPxSize = _pdfDef ? tabPx(_pdfDef) : { w: AW, h: AH };
-    // Bleed tabs (Signboards): the PDF page is trim + bleed + a margin that holds the crop marks.
+    // Bleed tabs (Signboards): the PDF page is trim + bleed (+ a margin that holds the crop marks when they are ticked).
     //   crop marks start 1 mm beyond the bleed, are 5 mm long, and sit 1 mm in from the page edge.
-    const _bleedMM  = _devicePx ? 0 : tabBleed(_pdfDef);
+    //   Crop marks are optional (left menu tickbox, default off). Off: the page is exactly trim + bleed. On: a margin is added for the marks.
+    const _hasBleed = !_devicePx && tabHasBleed(_pdfDef);
+    const _bl       = _hasBleed ? tabBleeds(_pdfDef) : { t: 0, b: 0, l: 0, r: 0 };
+    const _bleedMM  = _hasBleed ? Math.max(_bl.t, _bl.b, _bl.l, _bl.r) : 0;
+    const _cropOn   = _hasBleed && !!_cropMarksBy[_pdfDef.slug];
     const _markLen  = 5, _markGap = _bleedMM + 1;
-    const _slugMM   = _bleedMM ? _markGap + _markLen + 1 : 0;        // page margin around the TRIM box
-    const _artOff   = _bleedMM ? _slugMM - _bleedMM : 0;             // where the canvas (trim + bleed) starts on the page
-    const PAGE_W = _devicePx ? _tabPxSize.w * PX_TO_MM : (_bleedMM ? _pdfDef.mmW + 2 * _slugMM : ((_pdfDef && _pdfDef.mmW) || 210));
-    const PAGE_H = _devicePx ? _tabPxSize.h * PX_TO_MM : (_bleedMM ? _pdfDef.mmH + 2 * _slugMM : ((_pdfDef && _pdfDef.mmH) || 297));
+    const _slugMM   = _cropOn ? _markGap + _markLen + 1 : 0;         // page margin around the TRIM box (crop marks only)
+    const _artOffX  = _hasBleed ? (_cropOn ? _slugMM - _bl.l : 0) : 0;   // where the canvas (trim + bleed) starts on the page
+    const _artOffY  = _hasBleed ? (_cropOn ? _slugMM - _bl.t : 0) : 0;
+    const PAGE_W = _devicePx ? _tabPxSize.w * PX_TO_MM : (_hasBleed ? (_cropOn ? _pdfDef.mmW + 2 * _slugMM : _pdfDef.mmW + _bl.l + _bl.r) : ((_pdfDef && _pdfDef.mmW) || 210));
+    const PAGE_H = _devicePx ? _tabPxSize.h * PX_TO_MM : (_hasBleed ? (_cropOn ? _pdfDef.mmH + 2 * _slugMM : _pdfDef.mmH + _bl.t + _bl.b) : ((_pdfDef && _pdfDef.mmH) || 297));
     const _orient = PAGE_W > PAGE_H ? 'landscape' : 'portrait';
     let doc = docIn;
     if (!doc) {
@@ -5678,8 +5810,8 @@ async function _exportBuildPages(docIn, btn) {
     }
 
     for (const el of exportEls) {
-      const xMM = el.x * PX_TO_MM + _artOff;
-      const yMM = el.y * PX_TO_MM + _artOff;
+      const xMM = el.x * PX_TO_MM + _artOffX;
+      const yMM = el.y * PX_TO_MM + _artOffY;
       const wMM = el.w * PX_TO_MM;
       const hMM = el.h * PX_TO_MM;
 
@@ -5852,7 +5984,7 @@ async function _exportBuildPages(docIn, btn) {
         // scaleX = artboardWidthMM / artboardWidthPx  (A4: 210 / 794 = 0.2645; EDM 900px: 238.125 / 900 = 0.2646)
         // fontSizeMM = fontSizePx * scaleX; fontSizePt = fontSizeMM * 2.835
         const fontSizePx = parseFloat(s.fontSize || '16');
-        const scaleX     = (_devicePx || _bleedMM) ? PX_TO_MM : PAGE_W / AW; // mm per canvas px (mm tabs: page width mm / artboard width px)
+        const scaleX     = (_devicePx || _hasBleed) ? PX_TO_MM : PAGE_W / AW; // mm per canvas px (mm tabs: page width mm / artboard width px)
         const fontSizePt = Math.max(1, fontSizePx * scaleX * 2.835);
         const baseFont   = pdfFontFor(s.fontFamily, s.fontWeight);
         const rgb        = hexToRgb(s.color || '#111111');
@@ -5963,9 +6095,9 @@ async function _exportBuildPages(docIn, btn) {
     } // end for(const el of exportEls)
 
     // ── Crop marks (bleed tabs only) ────────────────────────────
-    if (_bleedMM) {
+    if (_cropOn) {
       // keep anything that strays past the bleed out of the crop-mark margin
-      const bx0 = _artOff, by0 = _artOff, bx1 = PAGE_W - _artOff, by1 = PAGE_H - _artOff;
+      const bx0 = _artOffX, by0 = _artOffY, bx1 = _artOffX + AW * PX_TO_MM, by1 = _artOffY + AH * PX_TO_MM;
       doc.setFillColor(255, 255, 255);
       doc.rect(0, 0, PAGE_W, by0, 'F');
       doc.rect(0, by1, PAGE_W, PAGE_H - by1, 'F');
@@ -6173,7 +6305,7 @@ async function _exportAllTabs(btn) {
         let saved = null;
         try { saved = rows && rows.length && rows[0].state_json ? JSON.parse(rows[0].state_json) : null; } catch(e) {}
         els = saved && Array.isArray(saved.elements) ? saved.elements : [];
-        if (els.length && tabBleed(t) > 0 && saved.bleed === undefined) _migrateIntoBleed(els, t);   // older Signboards, as when opened
+        if (saved && tabHasBleed(t)) _applySavedBleed(t.slug, saved, els, t);   // this artwork's bleed + crop marks, older layouts moved as when opened
       }
       if (!els.length) { skipped.push(t.name); continue; }          // never built - nothing to print
       await _exportShowTab(t.slug, els);
