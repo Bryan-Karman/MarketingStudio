@@ -1315,6 +1315,67 @@ function joinSession() {
 // ════════════════════════════════════════════════════════
 // INIT
 // ════════════════════════════════════════════════════════
+// ════════════════════════════════════════════════════════
+// MOVED-PROJECT RECOVERY
+// Every tab's artwork is saved under (portfolio_id = the FOLDER, property_id = the project). When a project is moved to
+// another folder the URL carries a new portfolioId, so the builder found no row, loaded the blank default template and
+// the real artwork stayed behind under the old folder. This runs once at start-up: if this project has no (or an empty)
+// saved layout in THIS folder but does have one under another folder, it is brought across so nothing is lost.
+//   - nothing saved here yet  -> the old rows are MOVED to this folder (portfolio_id updated, content untouched)
+//   - an empty layout saved here -> the old content is copied in (the old rows are kept as a backup)
+//   - a different, non-empty layout here AND an older one elsewhere -> the user is asked once whether to restore it
+// ════════════════════════════════════════════════════════
+function _b4HasElements(row) {
+  try { const j = JSON.parse(row.state_json || '{}'); return !!(j && j.elements && j.elements.length); } catch(e) { return false; }
+}
+async function adoptMovedProject() {
+  try {
+    // The fallback ids are shared by every unnamed project, so they can never identify "the same project".
+    if (!_urlP.get('portfolioId') || !_urlP.get('propertyId')) return;
+    const H = _supaHeaders({ 'Content-Type': 'application/json', Prefer: 'return=minimal' });
+    const q = SUPA_URL + '/rest/v1/projects?select=id,portfolio_id,property_id,state_json,updated_at'
+            + '&or=(property_id.eq.' + encodeURIComponent(PROPERTY_ID) + ',property_id.like.' + encodeURIComponent(PROPERTY_ID + '_*') + ')';
+    const res = await fetch(q, { headers: _supaHeaders() });
+    const all = await res.json();
+    if (!Array.isArray(all) || !all.length) return;
+    const isMine = r => r.property_id === PROPERTY_ID || r.property_id.indexOf(PROPERTY_ID + '_') === 0;
+    const here  = {}, other = {};
+    all.filter(isMine).forEach(r => {
+      if (r.portfolio_id === PORTFOLIO_ID) { here[r.property_id] = r; return; }
+      if (String(r.portfolio_id).charAt(0) === '_') return;                       // templates, tab settings, defaults
+      if (!_b4HasElements(r)) return;                                             // nothing worth bringing across
+      const best = other[r.property_id];
+      if (!best || String(r.updated_at) > String(best.updated_at)) other[r.property_id] = r;
+    });
+    let adopted = 0, askList = [];
+    for (const sid of Object.keys(other)) {
+      const from = other[sid], cur = here[sid];
+      if (!cur) {                                                                  // nothing here: move the row across
+        const r = await fetch(SUPA_URL + '/rest/v1/projects?id=eq.' + from.id, { method: 'PATCH', headers: H, body: JSON.stringify({ portfolio_id: PORTFOLIO_ID }) });
+        if (r.ok) adopted++;
+      } else if (!_b4HasElements(cur)) {                                           // blank layout here: copy the old one in
+        const r = await fetch(SUPA_URL + '/rest/v1/projects?id=eq.' + cur.id, { method: 'PATCH', headers: H, body: JSON.stringify({ state_json: from.state_json, updated_at: from.updated_at }) });
+        if (r.ok) adopted++;
+      } else if (cur.state_json !== from.state_json && String(from.updated_at) < String(cur.updated_at)) {
+        askList.push({ sid: sid, from: from, cur: cur });                          // both have content: let the user decide
+      }
+    }
+    if (adopted) console.log('[B4] Project moved folders — recovered', adopted, 'saved page(s) from the previous folder');
+    // Both versions have content (typically the blank default got auto-saved after an earlier move): ask once.
+    for (const a of askList) {
+      const key = 'b4_restore_skip_' + a.cur.id + '_' + a.from.id + '_' + a.from.updated_at;
+      let skipped = false; try { skipped = !!localStorage.getItem(key); } catch(e) {}
+      if (skipped) continue;
+      const when = new Date(a.from.updated_at).toLocaleString();
+      const label = a.sid === PROPERTY_ID ? 'Brochure' : a.sid.slice(PROPERTY_ID.length + 1);
+      if (confirm('An earlier version of this project\'s "' + label + '" page was found in another folder (last saved ' + when + ').\n\n'
+                + 'Restore it here? This replaces what is currently saved on this page.\n(Cancel keeps what you have now.)')) {
+        await fetch(SUPA_URL + '/rest/v1/projects?id=eq.' + a.cur.id, { method: 'PATCH', headers: H, body: JSON.stringify({ state_json: a.from.state_json, updated_at: new Date().toISOString() }) });
+      } else { try { localStorage.setItem(key, '1'); } catch(e) {} }
+    }
+  } catch(e) { console.warn('[B4] Moved-project check failed:', e); }
+}
+
 async function init() {
 
   // Fetch agents first so dropdown is ready when properties panel opens
@@ -1324,6 +1385,9 @@ async function init() {
     const data = await res.json();
     if (Array.isArray(data)) { agentList = data; _agentPhotoCol = detectAgentPhotoColumn(agentList); console.log('[B4] Agents loaded:', agentList.length, '· photo column:', _agentPhotoCol || '(none found)'); }
   } catch(e) { console.warn('[B4] Agent load failed:', e); }
+
+  // If this project was moved to another folder, bring its saved pages across before anything is loaded
+  await adoptMovedProject();
 
   // Load tab definitions from Supabase FIRST — so custom/copy tabs get correct dimensions
   await loadTabDefs();
