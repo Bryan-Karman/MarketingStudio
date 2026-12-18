@@ -1316,12 +1316,65 @@ function joinSession() {
 // INIT
 // ════════════════════════════════════════════════════════
 // ════════════════════════════════════════════════════════
+// OLD LINKS TO A MOVED PROJECT ARE SWITCHED OFF
+// The index page's 'properties' table says which folder each project really lives in. If this link names a different
+// folder, it is an old link: nothing is loaded, nothing can be saved, and the person gets a button to the current
+// version. The check repeats every minute and when the tab is refocused, so pages left open on the old link stop too.
+// (If the lookup fails or the project isn't listed, the page opens as normal — it never blocks on a guess.)
+// ════════════════════════════════════════════════════════
+let _b4Blocked = false;
+async function _b4TrueFolder() {
+  try {
+    const rows = await (await fetch(SUPA_URL + '/rest/v1/properties?id=eq.' + encodeURIComponent(PROPERTY_ID) + '&select=portfolio_id', { headers: _supaHeaders() })).json();
+    if (!Array.isArray(rows) || !rows.length) return null;
+    if (rows.some(r => r.portfolio_id === PORTFOLIO_ID)) return null;              // this IS a current home
+    const pid = rows[0].portfolio_id; if (!pid) return null;
+    let name = '', folderType = 'portfolio';
+    try {
+      const pf = await (await fetch(SUPA_URL + '/rest/v1/portfolios?id=eq.' + encodeURIComponent(pid) + '&select=name,product', { headers: _supaHeaders() })).json();
+      if (pf && pf.length) { name = pf[0].name || ''; folderType = (pf[0].product === 'marketing_b4_district') ? 'district' : 'portfolio'; }
+    } catch(e) {}
+    return { id: pid, name: name, folderType: folderType };
+  } catch(e) { console.warn('[B4] Folder check failed:', e); return null; }
+}
+function _b4CurrentLink(f) {
+  const p = new URLSearchParams(window.location.search);
+  p.set('portfolioId', f.id);
+  p.set('portfolioName', f.name || '');
+  if (f.folderType === 'district') p.set('folderType', 'district'); else p.delete('folderType');
+  return window.location.pathname + '?' + p.toString();
+}
+function _b4ShowMovedScreen(f) {
+  _b4Blocked = true; try { clearTimeout(saveTimer); } catch(e) {}
+  if (document.getElementById('b4-moved-screen')) return;
+  const el = document.createElement('div');
+  el.id = 'b4-moved-screen';
+  el.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#0b1512;color:#e8f1ee;display:flex;align-items:center;justify-content:center;font-family:system-ui,Segoe UI,Arial,sans-serif;padding:24px;';
+  el.innerHTML = '<div style="max-width:460px;text-align:center;">'
+    + '<div style="font-size:34px;margin-bottom:10px;">\u26A0\uFE0F</div>'
+    + '<div style="font-size:20px;font-weight:700;margin-bottom:10px;">This project has moved</div>'
+    + '<div style="font-size:14px;line-height:1.5;color:#b8c9c3;margin-bottom:20px;">This link points to an old folder and has been switched off, so changes made here would not be saved to the current version. Anything not saved before the move is not kept.</div>'
+    + '<a href="' + _b4CurrentLink(f).replace(/"/g, '&quot;') + '" style="display:inline-block;background:#17e88f;color:#04130d;font-weight:700;padding:11px 20px;border-radius:4px;text-decoration:none;font-size:14px;">Open the current version' + (f.name ? ' (' + String(f.name).replace(/[<>&]/g, '') + ')' : '') + '</a></div>';
+  document.body.appendChild(el);
+}
+// true = this link has been switched off (screen shown)
+async function b4CheckMovedAway() {
+  if (!_urlP.get('portfolioId') || !_urlP.get('propertyId')) return false;
+  const f = await _b4TrueFolder();
+  if (f) { _b4ShowMovedScreen(f); return true; }
+  return false;
+}
+async function _b4Recheck() { if (!_b4Blocked) await b4CheckMovedAway(); }
+setInterval(_b4Recheck, 60000);
+document.addEventListener('visibilitychange', function() { if (!document.hidden) _b4Recheck(); });
+
+// ════════════════════════════════════════════════════════
 // MOVED-PROJECT RECOVERY
 // Every tab's artwork is saved under (portfolio_id = the FOLDER, property_id = the project). When a project is moved to
 // another folder the URL carries a new portfolioId, so the builder found no row, loaded the blank default template and
 // the real artwork stayed behind under the old folder. This runs once at start-up: if this project has no (or an empty)
 // saved layout in THIS folder but does have one under another folder, it is brought across so nothing is lost.
-//   - nothing saved here yet  -> the old rows are MOVED to this folder (portfolio_id updated, content untouched)
+//   - nothing saved here yet  -> the old pages are COPIED into this folder (the old rows are left untouched as a backup)
 //   - an empty layout saved here -> the old content is copied in (the old rows are kept as a backup)
 //   - a different, non-empty layout here AND an older one elsewhere -> the user is asked once whether to restore it
 // ════════════════════════════════════════════════════════
@@ -1350,8 +1403,8 @@ async function adoptMovedProject() {
     let adopted = 0, askList = [];
     for (const sid of Object.keys(other)) {
       const from = other[sid], cur = here[sid];
-      if (!cur) {                                                                  // nothing here: move the row across
-        const r = await fetch(SUPA_URL + '/rest/v1/projects?id=eq.' + from.id, { method: 'PATCH', headers: H, body: JSON.stringify({ portfolio_id: PORTFOLIO_ID }) });
+      if (!cur) {                                                                  // nothing here: copy the old page across (old row is left untouched)
+        const r = await fetch(SUPA_URL + '/rest/v1/projects', { method: 'POST', headers: H, body: JSON.stringify({ portfolio_id: PORTFOLIO_ID, property_id: sid, state_json: from.state_json, updated_at: from.updated_at }) });
         if (r.ok) adopted++;
       } else if (!_b4HasElements(cur)) {                                           // blank layout here: copy the old one in
         const r = await fetch(SUPA_URL + '/rest/v1/projects?id=eq.' + cur.id, { method: 'PATCH', headers: H, body: JSON.stringify({ state_json: from.state_json, updated_at: from.updated_at }) });
@@ -1385,6 +1438,9 @@ async function init() {
     const data = await res.json();
     if (Array.isArray(data)) { agentList = data; _agentPhotoCol = detectAgentPhotoColumn(agentList); console.log('[B4] Agents loaded:', agentList.length, '· photo column:', _agentPhotoCol || '(none found)'); }
   } catch(e) { console.warn('[B4] Agent load failed:', e); }
+
+  // An old link to a folder the project has moved out of is switched off: nothing loads, nothing saves
+  if (await b4CheckMovedAway()) return;
 
   // If this project was moved to another folder, bring its saved pages across before anything is loaded
   await adoptMovedProject();
@@ -1907,6 +1963,7 @@ document.getElementById('tpl-modal-bg').addEventListener('mousedown', function(e
 });
 
 async function saveToSupabase() {
+  if (_b4Blocked) return;   // this link has been switched off (project moved) — never write
   if (_isSaving || _exportBusy) return;
   _isSaving = true;
   setSave('saving','Saving…');
@@ -4524,6 +4581,7 @@ function switchTab(slug) {
 
 // Synchronous save using XHR — survives page navigation unlike fetch()
 function saveSyncBeforeUnload(slug, els) {
+  if (_b4Blocked) return;   // this link has been switched off (project moved) — never write
   try {
     const def = tabDef(slug);
     const sid = tabSupabaseId(slug);
@@ -4588,6 +4646,7 @@ async function loadTabFromSupabase(slug) {
 
 // Fire-and-forget save of a snapshot (used during tab switching)
 function saveTabSnapshot(slug, snapshotElements) {
+  if (_b4Blocked) return;   // this link has been switched off (project moved) — never write
   const def  = tabDef(slug);
   const sid  = tabSupabaseId(slug);
   const body = JSON.stringify({
@@ -4612,6 +4671,7 @@ function saveTabSnapshot(slug, snapshotElements) {
 
 // Save a tab's state to Supabase (awaitable — used for explicit saves)
 async function saveTabToSupabase(slug) {
+  if (_b4Blocked) return;   // this link has been switched off (project moved) — never write
   try {
     const def  = tabDef(slug);
     const sid  = tabSupabaseId(slug);

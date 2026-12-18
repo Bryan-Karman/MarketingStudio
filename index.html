@@ -1671,16 +1671,47 @@ function openMoveProperty(portfolioId, propertyId){
   document.getElementById('modal-move-property').classList.add('open');
 }
 
+// Moves every builder row of one property from one folder to another. Never loses newer work: if the target folder
+// already has a row for that page (e.g. a blank one auto-saved after an earlier partial move), the moved content
+// replaces it, and only then is the source row removed.
+async function _moveProjectRows(fromId, toId, propId){
+  const otherIds = [];
+  Object.keys(properties).forEach(function(k){ (properties[k]||[]).forEach(function(p){
+    if(p.id !== propId && p.id.length > propId.length && p.id.indexOf(propId+'_') === 0) otherIds.push(p.id);   // a different property whose id starts with this one
+  }); });
+  const belongsHere = function(pid){
+    if(pid !== propId && pid.indexOf(propId+'_') !== 0) return false;
+    return !otherIds.some(function(o){ return pid === o || pid.indexOf(o+'_') === 0; });
+  };
+  const src = await SB.get('projects', '?portfolio_id=eq.'+encodeURIComponent(fromId)+'&select=id,property_id');
+  const mine = (src||[]).filter(function(r){ return belongsHere(r.property_id); });
+  if(!mine.length) return;
+  const dst = await SB.get('projects', '?portfolio_id=eq.'+encodeURIComponent(toId)+'&select=id,property_id');
+  const dstByPid = {}; (dst||[]).forEach(function(r){ dstByPid[r.property_id] = r; });
+  for(const r of mine){
+    const clash = dstByPid[r.property_id];
+    if(!clash){
+      await SB.patch('projects', '?id=eq.'+encodeURIComponent(r.id), { portfolio_id: toId });
+    } else {
+      const full = await SB.get('projects', '?id=eq.'+encodeURIComponent(r.id)+'&select=state_json,updated_at');
+      if(full && full.length){
+        await SB.patch('projects', '?id=eq.'+encodeURIComponent(clash.id), { state_json: full[0].state_json, updated_at: full[0].updated_at });
+        await SB.delete('projects', '?id=eq.'+encodeURIComponent(r.id));
+      }
+    }
+  }
+}
+
 async function moveProperty(){
   const targetId = document.getElementById('move-target-portfolio').value;
   if(!targetId){ document.getElementById('move-property-err').textContent = 'Please select a destination.'; return; }
   const saveBtn = document.getElementById('move-property-save');
   saveBtn.disabled = true; saveBtn.textContent = 'Moving…';
   try{
-    await SB.patch('projects',
-      '?portfolio_id=eq.'+encodeURIComponent(_movingPortfolioId)+'&property_id=eq.'+encodeURIComponent(_movingPropertyId),
-      { portfolio_id: targetId }
-    );
+    // Move EVERY saved page of this property (Brochure, EDM, signboards, press ads, ...), not just the bare-id row.
+    // Each page is its own row: property_id = id (Brochure) or id_<tab>. The builder looks pages up by folder + id, so a
+    // row left behind in the old folder is invisible in the new one (the project opens blank there).
+    await _moveProjectRows(_movingPortfolioId, targetId, _movingPropertyId);
     await SB.patch('properties',
       '?id=eq.'+encodeURIComponent(_movingPropertyId)+'&portfolio_id=eq.'+encodeURIComponent(_movingPortfolioId),
       { portfolio_id: targetId }
